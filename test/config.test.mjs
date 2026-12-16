@@ -1,20 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { Config, validatePollIntervalMin } from '../index.js'
 
-test('Config schema 填默认值并拒绝超范围值', { skip: !process.env.DSH_INSTALL_DIR }, async () => {
-  const { registerHooks } = await import('node:module')
-  const schemaPath = path.join(path.dirname(process.env.DSH_INSTALL_DIR), 'schemastery', 'lib', 'index.mjs')
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === '@deepseek-ai/schemastery') return { url: pathToFileURL(schemaPath).href, shortCircuit: true }
-      return nextResolve(specifier, context)
-    },
-  })
-  const { Config, validatePollIntervalMin } = await import('../index.js')
+test('Config schema 填默认值并拒绝超范围值', () => {
   const value = Config({})
   assert.equal(value.enabled, true)
+  assert.equal(value.showMessagePreviews, false)
   assert.equal(value.ownerPollIntervalMin, 2)
   assert.equal(value.othersPollIntervalMin, 15)
   assert.equal(value.pollIntervalSec, undefined)

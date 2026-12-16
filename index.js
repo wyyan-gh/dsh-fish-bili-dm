@@ -11,7 +11,16 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import Schema from '@deepseek-ai/schemastery'
 import { BiliClient } from './lib/bili.js'
-import { readOwner, readState, saveState, normalizeState, readStatus } from './lib/fish.js'
+import {
+  readOwner,
+  readState,
+  saveState,
+  normalizeState,
+  readStatus,
+  saveStatus,
+  hideStatusPreviews,
+  createStateLock,
+} from './lib/fish.js'
 import { createPoller } from './lib/poller.js'
 import { registerDmTools } from './lib/tools.js'
 
@@ -22,6 +31,7 @@ const DEFAULT_FISH_ROOT = process.env.DSH_FISH_HOME ?? join(homedir(), '.dsh-fis
 
 export const Config = Schema.object({
   enabled: Schema.boolean().default(true).description('总开关：关闭后停止轮询，也不能发送私信。'),
+  showMessagePreviews: Schema.boolean().default(false).description('在状态快照和设置页显示私信正文预览（默认关闭）。'),
   fishRoot: Schema.string().default(DEFAULT_FISH_ROOT).description('dsh-fish 的数据目录（默认 ~/.dsh-fish）。'),
   ownerUid: Schema.string().default('').description('主人的 B 站 UID；留空时从 owner.json 的 mid 读取。'),
   ownerPollIntervalMin: Schema.number().min(1).max(1440).step(1).default(2).description('主人的轮询间隔（分钟）。'),
@@ -37,6 +47,7 @@ export const Config = Schema.object({
 function normalizeConfig(c = {}) {
   return {
     enabled: c.enabled !== false,
+    showMessagePreviews: c.showMessagePreviews === true,
     fishRoot: String(c.fishRoot ?? DEFAULT_FISH_ROOT),
     ownerUid: String(c.ownerUid ?? '').trim(),
     ownerPollIntervalMin: Number(c.ownerPollIntervalMin ?? 2),
@@ -66,6 +77,7 @@ export function apply(ctx, rawConfig = {}) {
   let poller = null
   let disposed = false
   let statePromise = readState()
+  const withStateLock = createStateLock()
 
   const getState = async () => {
     const s = await statePromise
@@ -84,6 +96,7 @@ export function apply(ctx, rawConfig = {}) {
     getState,
     saveState: save,
     log,
+    withStateLock,
   })
 
   // 设置页「B 站私信桥」那一节的只读状态接口（同源 fetch）。
@@ -95,7 +108,8 @@ export function apply(ctx, rawConfig = {}) {
         path: '/dsh-fish-bili-dm/status',
         auth: 'required',
         handler: async (_req, res) => {
-          const s = await readStatus()
+          const current = await readStatus()
+          const s = config.showMessagePreviews ? current : hideStatusPreviews(current)
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
           res.end(JSON.stringify(s ?? { ok: false, lastError: '还没有状态快照' }))
         },
@@ -151,6 +165,19 @@ export function apply(ctx, rawConfig = {}) {
 
   const boot = async () => {
     try {
+      if (!config.showMessagePreviews) {
+        try {
+          const current = await readStatus()
+          const safe = hideStatusPreviews(current)
+          if (current && JSON.stringify(safe) !== JSON.stringify(current)) await saveStatus(safe)
+        } catch (err) {
+          log.warn(`[bili-dm] 清理旧状态预览失败：${String(err?.message ?? err).slice(0, 120)}`)
+        }
+      }
+      if (!config.enabled) {
+        log.info('[bili-dm] 已关闭（enabled=false），不启动轮询')
+        return
+      }
       const owner = await readOwner(config.fishRoot)
       if (!owner) {
         log.warn('[bili-dm] 没找到 ~/.dsh-fish/owner.json（B 站登录），插件待命')
@@ -158,11 +185,13 @@ export function apply(ctx, rawConfig = {}) {
       }
       if (!config.ownerUid) config.ownerUid = owner.ownerUid
 
-      const st = await getState()
-      if (!st.devId) {
-        st.devId = randomUUID()
-        await save(st)
-      }
+      await withStateLock(async () => {
+        const st = await getState()
+        if (!st.devId) {
+          st.devId = randomUUID()
+          await save(st)
+        }
+      })
 
       client = new BiliClient({
         cookies: owner.cookies,
@@ -177,7 +206,7 @@ export function apply(ctx, rawConfig = {}) {
         log.warn(`[bili-dm] 登录态检查失败：${err?.code ?? err?.message ?? 'UNKNOWN'}`)
       }
       if (disposed) return
-      poller = createPoller({ ctx, client, config, log, getState, saveState: save })
+      poller = createPoller({ ctx, client, config, log, getState, saveState: save, withStateLock })
       poller.start()
       log.info(`[bili-dm] 私信轮询已启动（主人每 ${config.ownerPollIntervalMin} 分钟，其他互关每 ${config.othersPollIntervalMin} 分钟）`)
     } catch (err) {

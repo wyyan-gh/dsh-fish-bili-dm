@@ -210,6 +210,103 @@ test('enabled=false 时不轮询、不访问 B 站接口', async () => {
   }
 })
 
+test('receiveEnabled=false 时停止自动轮询，不访问 B 站接口', async () => {
+  const { base, fish } = await makeRoots()
+  try {
+    let touched = 0
+    const boom = async () => { touched += 1; throw new Error('should not call') }
+    const client = { uid: '111', nav: boom, relation: boom, getSessions: boom, fetchMessages: boom, nameOf: boom }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish, { receiveEnabled: false }), log: {}, now })
+    const result = await poller.tick()
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'receive-disabled')
+    poller.start()
+    await new Promise((r) => setTimeout(r, 10))
+    await poller.stop()
+    assert.equal(touched, 0)
+    assert.equal(ctx.prompts.length, 0)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('手动检查不受轮询间隔限制，但仍走同一套去重与投递逻辑', async () => {
+  const { base, fish } = await makeRoots()
+  try {
+    let getSessionCalls = 0
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() {
+        getSessionCalls += 1
+        return [{ talkerId: '222', displayName: '互关朋友', lastMsg: 'hi', timestamp: testClock }]
+      },
+      async fetchMessages() { return [] },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now })
+    await poller.tick()
+    assert.equal(getSessionCalls, 1)
+
+    advanceClock(30_000)
+    const regular = await poller.tick()
+    assert.equal(regular.checked, false)
+    assert.equal(getSessionCalls, 1)
+
+    const manual = await poller.checkNow()
+    assert.equal(manual.ok, true)
+    assert.equal(manual.checked, true)
+    assert.equal(getSessionCalls, 2)
+    await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('停止时正在进行的轮询不再投递，也不写入正文预览', async () => {
+  const { base, fish, plugin } = await makeRoots()
+  try {
+    let fetchCalls = 0
+    let releaseFetch
+    let markFetchStarted
+    const fetchStarted = new Promise((resolve) => { markFetchStarted = resolve })
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() {
+        return [{ talkerId: '222', displayName: '互关朋友', lastMsg: '基线', timestamp: testClock }]
+      },
+      async fetchMessages() {
+        fetchCalls += 1
+        if (fetchCalls === 1) return []
+        markFetchStarted()
+        await new Promise((resolve) => { releaseFetch = resolve })
+        return [{ msgKey: 'after-stop', senderUid: '222', receiverUid: '111', type: 1, text: '停止后的隐私正文', timestamp: testClock }]
+      },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish, { showMessagePreviews: true }), log: {}, now })
+    await poller.tick()
+    advanceClock(15 * 60_000)
+
+    const running = poller.tick()
+    await fetchStarted
+    poller.stop()
+    releaseFetch()
+    const result = await running
+
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'stopped')
+    assert.equal(ctx.prompts.length, 0)
+    assert.ok(!(await readFile(join(plugin, 'status.json'), 'utf8')).includes('停止后的隐私正文'))
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
 test('投递失败不写 seen，下一轮可重试', async () => {
   const { base, fish, plugin } = await makeRoots()
   try {

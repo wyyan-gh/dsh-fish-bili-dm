@@ -30,7 +30,9 @@ export const inject = ['sessionController', 'tools']
 const DEFAULT_FISH_ROOT = process.env.DSH_FISH_HOME ?? join(homedir(), '.dsh-fish')
 
 export const Config = Schema.object({
-  enabled: Schema.boolean().default(true).description('总开关：关闭后停止轮询，也不能发送私信。'),
+  enabled: Schema.boolean().default(true).description('总开关：关闭后停止轮询，也不能读取或发送私信。'),
+  receiveEnabled: Schema.boolean().default(true).description('自动接收开关：关闭后停止轮询，不再自动投递新私信。'),
+  sendEnabled: Schema.boolean().default(true).description('发送开关：关闭后暂停 bili_dm_send，不影响接收。'),
   showMessagePreviews: Schema.boolean().default(false).description('在状态快照和设置页显示私信正文预览（默认关闭）。'),
   fishRoot: Schema.string().default(DEFAULT_FISH_ROOT).description('dsh-fish 的数据目录（默认 ~/.dsh-fish）。'),
   ownerUid: Schema.string().default('').description('主人的 B 站 UID；留空时从 owner.json 的 mid 读取。'),
@@ -44,9 +46,11 @@ export const Config = Schema.object({
   timeout: Schema.number().min(5000).max(120000).step(1000).default(30000).description('B 站接口请求超时（毫秒）。'),
 })
 
-function normalizeConfig(c = {}) {
+export function normalizeConfig(c = {}) {
   return {
     enabled: c.enabled !== false,
+    receiveEnabled: c.receiveEnabled !== false,
+    sendEnabled: c.sendEnabled !== false,
     showMessagePreviews: c.showMessagePreviews === true,
     fishRoot: String(c.fishRoot ?? DEFAULT_FISH_ROOT),
     ownerUid: String(c.ownerUid ?? '').trim(),
@@ -66,6 +70,38 @@ export function validatePollIntervalMin(v) {
   return Number.isInteger(n) && n >= 1 && n <= 1440 ? n : null
 }
 
+export function validateEditableConfig(current, data = {}) {
+  const nextOwner = data?.ownerPollIntervalMin === undefined
+    ? current.ownerPollIntervalMin
+    : validatePollIntervalMin(data.ownerPollIntervalMin)
+  const nextOthers = data?.othersPollIntervalMin === undefined
+    ? current.othersPollIntervalMin
+    : validatePollIntervalMin(data.othersPollIntervalMin)
+  if (nextOwner === null || nextOthers === null) {
+    return { ok: false, error: '轮询间隔必须是 1–1440 的整数分钟' }
+  }
+  const nextBool = (key) => {
+    if (data?.[key] === undefined) return current[key] !== false
+    return typeof data[key] === 'boolean' ? data[key] : null
+  }
+  const receiveEnabled = nextBool('receiveEnabled')
+  const sendEnabled = nextBool('sendEnabled')
+  const showMessagePreviews = nextBool('showMessagePreviews')
+  if (receiveEnabled === null || sendEnabled === null || showMessagePreviews === null) {
+    return { ok: false, error: '收发与消息预览开关必须是布尔值' }
+  }
+  return {
+    ok: true,
+    value: {
+      ownerPollIntervalMin: nextOwner,
+      othersPollIntervalMin: nextOthers,
+      receiveEnabled,
+      sendEnabled,
+      showMessagePreviews,
+    },
+  }
+}
+
 export function apply(ctx, rawConfig = {}) {
   const config = normalizeConfig(rawConfig)
   const log = {
@@ -76,6 +112,7 @@ export function apply(ctx, rawConfig = {}) {
   let client = null
   let poller = null
   let disposed = false
+  let readinessError = ''
   let statePromise = readState()
   const withStateLock = createStateLock()
 
@@ -109,9 +146,19 @@ export function apply(ctx, rawConfig = {}) {
         auth: 'required',
         handler: async (_req, res) => {
           const current = await readStatus()
-          const s = config.showMessagePreviews ? current : hideStatusPreviews(current)
+          const visible = config.showMessagePreviews ? current : hideStatusPreviews(current)
+          const s = {
+            ...(visible ?? { ok: false, lastError: '还没有状态快照' }),
+            controls: {
+              enabled: config.enabled,
+              receiveEnabled: config.receiveEnabled,
+              sendEnabled: config.sendEnabled,
+            },
+            previewsVisible: config.showMessagePreviews,
+            checking: poller?.isRunning?.() === true,
+          }
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-          res.end(JSON.stringify(s ?? { ok: false, lastError: '还没有状态快照' }))
+          res.end(JSON.stringify(s))
         },
       })
       if (typeof ctx.effect === 'function') {
@@ -130,7 +177,14 @@ export function apply(ctx, rawConfig = {}) {
             res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
             res.end(JSON.stringify(payload))
           }
-          const now = { ownerPollIntervalMin: config.ownerPollIntervalMin, othersPollIntervalMin: config.othersPollIntervalMin }
+          const now = {
+            enabled: config.enabled,
+            receiveEnabled: config.receiveEnabled,
+            sendEnabled: config.sendEnabled,
+            showMessagePreviews: config.showMessagePreviews,
+            ownerPollIntervalMin: config.ownerPollIntervalMin,
+            othersPollIntervalMin: config.othersPollIntervalMin,
+          }
           if (req.method === 'GET') return send(200, { ok: true, ...now })
           if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
           let data
@@ -141,15 +195,14 @@ export function apply(ctx, rawConfig = {}) {
           } catch {
             return send(400, { ok: false, error: '请求体不是 JSON' })
           }
-          const nextOwner = data?.ownerPollIntervalMin === undefined ? now.ownerPollIntervalMin : validatePollIntervalMin(data.ownerPollIntervalMin)
-          const nextOthers = data?.othersPollIntervalMin === undefined ? now.othersPollIntervalMin : validatePollIntervalMin(data.othersPollIntervalMin)
-          if (nextOwner === null || nextOthers === null) return send(400, { ok: false, error: '轮询间隔必须是 1–1440 的整数分钟' })
+          const checked = validateEditableConfig(now, data)
+          if (!checked.ok) return send(400, { ok: false, error: checked.error })
           const editor = ctx.get?.('configEditor')
           const entry = ctx.fiber?.entry
           if (!editor || !entry) return send(500, { ok: false, error: '当前 profile 没有可用的配置编辑器' })
           try {
-            await editor.edit(entry, (current) => ({ ...current, ownerPollIntervalMin: nextOwner, othersPollIntervalMin: nextOthers }))
-            return send(200, { ok: true, ownerPollIntervalMin: nextOwner, othersPollIntervalMin: nextOthers })
+            await editor.edit(entry, (current) => ({ ...current, ...checked.value }))
+            return send(200, { ok: true, enabled: config.enabled, ...checked.value })
           } catch (err) {
             return send(500, { ok: false, error: String(err?.message ?? err).slice(0, 200) })
           }
@@ -160,6 +213,39 @@ export function apply(ctx, rawConfig = {}) {
       }
     } catch (err) {
       log.warn(`[bili-dm] 配置路由注册失败：${String(err?.message ?? err).slice(0, 160)}`)
+    }
+    try {
+      const d = webServer.register({
+        kind: 'exact',
+        path: '/dsh-fish-bili-dm/check',
+        auth: 'required',
+        handler: async (req, res) => {
+          const send = (code, payload) => {
+            res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+            res.end(JSON.stringify(payload))
+          }
+          if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
+          if (!config.enabled) return send(409, { ok: false, error: '插件总开关已关闭' })
+          if (!config.receiveEnabled) return send(409, { ok: false, error: '自动接收已关闭，请先开启接收' })
+          if (!poller?.checkNow) {
+            return send(503, { ok: false, error: readinessError || '插件还在启动，请稍后再试' })
+          }
+          const result = await poller.checkNow()
+          if (result?.ok) return send(200, result)
+          if (result?.reason === 'running') return send(409, { ok: false, reason: 'running', error: '正在检查，请稍候' })
+          if (result?.reason === 'disabled') return send(409, { ok: false, reason: 'disabled', error: '插件总开关已关闭' })
+          if (result?.reason === 'receive-disabled') return send(409, { ok: false, reason: 'receive-disabled', error: '自动接收已关闭，请先开启接收' })
+          if (result?.reason === 'backoff') return send(429, { ok: false, reason: 'backoff', error: 'B 站接口刚刚触发限制，请稍后再试' })
+          if (result?.reason === 'fish-disabled') return send(409, { ok: false, reason: 'fish-disabled', error: 'dsh-fish 的 B 站桥接已关闭' })
+          if (result?.reason === 'stopped') return send(409, { ok: false, reason: 'stopped', error: '插件正在重新加载，请稍后再试' })
+          return send(502, { ok: false, reason: result?.reason ?? 'error', error: result?.error || '检查失败' })
+        },
+      })
+      if (typeof ctx.effect === 'function') {
+        ctx.effect(() => () => { try { typeof d === 'function' ? d() : d?.dispose?.() } catch { /* ignore */ } }, 'dsh-fish-bili-dm.check-route')
+      }
+    } catch (err) {
+      log.warn(`[bili-dm] 手动检查路由注册失败：${String(err?.message ?? err).slice(0, 160)}`)
     }
   }
 
@@ -180,6 +266,7 @@ export function apply(ctx, rawConfig = {}) {
       }
       const owner = await readOwner(config.fishRoot)
       if (!owner) {
+        readinessError = '没有找到 dsh-fish 的 B 站登录信息，暂时不能检查私信'
         log.warn('[bili-dm] 没找到 ~/.dsh-fish/owner.json（B 站登录），插件待命')
         return
       }
@@ -199,6 +286,12 @@ export function apply(ctx, rawConfig = {}) {
         timeout: config.timeout,
         devId: (await getState()).devId,
       })
+      poller = createPoller({ ctx, client, config, log, getState, saveState: save, withStateLock })
+      readinessError = ''
+      if (!config.receiveEnabled) {
+        log.info('[bili-dm] 自动接收已关闭；仍可按配置使用手动读取与发送')
+        return
+      }
       try {
         const me = await client.nav()
         log.info(`[bili-dm] 已连接 B 站账号 uid=${me.mid}`)
@@ -206,10 +299,10 @@ export function apply(ctx, rawConfig = {}) {
         log.warn(`[bili-dm] 登录态检查失败：${err?.code ?? err?.message ?? 'UNKNOWN'}`)
       }
       if (disposed) return
-      poller = createPoller({ ctx, client, config, log, getState, saveState: save, withStateLock })
       poller.start()
       log.info(`[bili-dm] 私信轮询已启动（主人每 ${config.ownerPollIntervalMin} 分钟，其他互关每 ${config.othersPollIntervalMin} 分钟）`)
     } catch (err) {
+      readinessError = `插件启动失败：${String(err?.message ?? err).slice(0, 120)}`
       log.warn(`[bili-dm] 启动失败：${String(err?.message ?? err).slice(0, 160)}`)
     }
   }

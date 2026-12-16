@@ -44,6 +44,7 @@ git clone https://github.com/wyyan-gh/dsh-fish-bili-dm.git
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | true | 总开关 |
+| `showMessagePreviews` | false | 在状态快照和设置页显示私信正文预览（默认关闭） |
 | `fishRoot` | `~/.dsh-fish` | dsh-fish 数据目录 |
 | `ownerUid` | 空 | 主人 UID；留空时从 `owner.json` 读取 |
 | `ownerPollIntervalMin` | 2 | 主人的轮询间隔（分钟） |
@@ -62,6 +63,7 @@ git clone https://github.com/wyyan-gh/dsh-fish-bili-dm.git
 
 - 只读 `~/.dsh-fish/owner.json` 里的 cookie；不复制、不写日志。
 - 插件运行状态保存在 `~/.dsh-fish-bili-dm/`，与 dsh-fish 的数据目录分离。
+- 状态快照默认不保存私信正文预览（`showMessagePreviews` 默认 false）；缺少消息键时只用哈希去重。
 - 只投递主人 + 互关；查不到关系时默认不投（fail-closed）。
 - 出站脱敏：本机路径、`SESSDATA`/`bili_jct` 等凭据样式会被抹掉。
 - 只回已有会话，不冷发；每日与频率限额。

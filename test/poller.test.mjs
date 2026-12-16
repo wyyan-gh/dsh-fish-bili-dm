@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPoller } from '../lib/poller.js'
+import { createStateLock } from '../lib/fish.js'
 
 let testClock = 1_800_000_000_000
 const now = () => testClock
@@ -150,7 +151,7 @@ test('去重：同一批消息第二次轮询不重复投递', async () => {
 })
 
 test('限额：同一个人每小时超过 2 条就不再投', async () => {
-  const { base, fish } = await makeRoots()
+  const { base, fish, plugin } = await makeRoots()
   try {
     let batch = [{ msgKey: 'old', senderUid: '222', receiverUid: '111', type: 1, text: '旧', timestamp: testClock - 120_000 }]
     const client = {
@@ -179,7 +180,206 @@ test('限额：同一个人每小时超过 2 条就不再投', async () => {
     ]
     await poller.tick()
     assert.equal(ctx.prompts.length, 2)
+    const limited = JSON.parse(await readFile(join(plugin, 'state.json'), 'utf8'))
+    assert.ok(!limited.seen.includes('c'))
+    advanceClock(3600_000)
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 3)
     await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('enabled=false 时不轮询、不访问 B 站接口', async () => {
+  const { base, fish } = await makeRoots()
+  try {
+    let touched = 0
+    const boom = async () => { touched += 1; throw new Error('should not call') }
+    const client = { uid: '111', nav: boom, relation: boom, getSessions: boom, fetchMessages: boom, nameOf: boom }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish, { enabled: false }), log: {}, now })
+    await poller.tick()
+    poller.start()
+    await new Promise((r) => setTimeout(r, 10))
+    await poller.stop()
+    assert.equal(touched, 0)
+    assert.equal(ctx.prompts.length, 0)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('投递失败不写 seen，下一轮可重试', async () => {
+  const { base, fish, plugin } = await makeRoots()
+  try {
+    let batch = [{ msgKey: 'old', senderUid: '222', receiverUid: '111', type: 1, text: '旧', timestamp: testClock - 120_000 }]
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() { return [{ talkerId: '222', displayName: '互关朋友', lastMsg: 'hi', timestamp: testClock }] },
+      async fetchMessages() { return batch },
+    }
+    const ctx = makeCtx()
+    let tries = 0
+    ctx.sessionController.prompt = async (req) => {
+      tries += 1
+      if (tries === 1) throw new Error('temporary network error')
+      ctx.prompts.push(req)
+    }
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now })
+    await poller.tick()
+    advanceClock(15 * 60_000)
+    batch = [{ msgKey: 'm-retry', senderUid: '222', receiverUid: '111', type: 1, text: '重试消息', timestamp: testClock }]
+    await poller.tick()
+    assert.equal(tries, 1)
+    assert.equal(ctx.prompts.length, 0)
+    assert.ok(!JSON.parse(await readFile(join(plugin, 'state.json'), 'utf8')).seen.includes('m-retry'))
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 1)
+    assert.ok(JSON.parse(await readFile(join(plugin, 'state.json'), 'utf8')).seen.includes('m-retry'))
+    await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('读取失败不推进组进度，恢复后仍能收到消息', async () => {
+  const { base, fish, plugin } = await makeRoots()
+  try {
+    let batch = [{ msgKey: 'old', senderUid: '222', receiverUid: '111', type: 1, text: '旧', timestamp: testClock - 120_000 }]
+    let fail = false
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() { return [{ talkerId: '222', displayName: '互关朋友', lastMsg: 'hi', timestamp: testClock }] },
+      async fetchMessages() {
+        if (fail) throw new Error('temporary read error')
+        return batch
+      },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now })
+    await poller.tick()
+    const baseline = JSON.parse(await readFile(join(plugin, 'state.json'), 'utf8')).lastPollByGroup.others
+    advanceClock(15 * 60_000)
+    batch = [{ msgKey: 'm-after-read', senderUid: '222', receiverUid: '111', type: 1, text: '读取恢复', timestamp: testClock }]
+    fail = true
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 0)
+    assert.equal(JSON.parse(await readFile(join(plugin, 'state.json'), 'utf8')).lastPollByGroup.others, baseline)
+    fail = false
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 1)
+    assert.match(ctx.prompts[0].content[0].text, /读取恢复/)
+    await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('首次读取失败后恢复：不投递启用前历史，但保留启用后的新消息', async () => {
+  const { base, fish } = await makeRoots()
+  try {
+    const startedAt = testClock
+    let fail = true
+    let batch = [{ msgKey: 'old-before-start', senderUid: '222', receiverUid: '111', type: 1, text: '启用前历史', timestamp: startedAt - 120_000 }]
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() { return [{ talkerId: '222', displayName: '互关朋友', lastMsg: 'hi', timestamp: testClock }] },
+      async fetchMessages() {
+        if (fail) throw new Error('temporary read error')
+        return batch
+      },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now })
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 0)
+
+    advanceClock(15 * 60_000)
+    fail = false
+    batch = [
+      { msgKey: 'old-before-start', senderUid: '222', receiverUid: '111', type: 1, text: '启用前历史', timestamp: startedAt - 120_000 },
+      { msgKey: 'new-after-start', senderUid: '222', receiverUid: '111', type: 1, text: '启用后的新消息', timestamp: testClock },
+    ]
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 1)
+    assert.match(ctx.prompts[0].content[0].text, /启用后的新消息/)
+    assert.doesNotMatch(ctx.prompts[0].content[0].text, /启用前历史/)
+    await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('投递新消息时不持有状态锁，角色可立即调用发送工具', async () => {
+  const { base, fish } = await makeRoots()
+  try {
+    let batch = [{ msgKey: 'old', senderUid: '222', receiverUid: '111', type: 1, text: '旧', timestamp: testClock - 120_000 }]
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() { return [{ talkerId: '222', displayName: '互关朋友', lastMsg: 'hi', timestamp: testClock }] },
+      async fetchMessages() { return batch },
+    }
+    const lock = createStateLock()
+    const ctx = makeCtx()
+    let lockAcquired = false
+    ctx.sessionController.prompt = async (req) => {
+      let timer
+      await Promise.race([
+        lock(async () => { lockAcquired = true }),
+        new Promise((resolve) => { timer = setTimeout(resolve, 100) }),
+      ])
+      clearTimeout(timer)
+      ctx.prompts.push(req)
+    }
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now, withStateLock: lock })
+    await poller.tick()
+    advanceClock(15 * 60_000)
+    batch = [{ msgKey: 'new', senderUid: '222', receiverUid: '111', type: 1, text: '新消息', timestamp: testClock }]
+    await poller.tick()
+    assert.equal(ctx.prompts.length, 1)
+    assert.equal(lockAcquired, true)
+    await poller.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('状态快照默认隐藏正文预览，显式开启才包含', async () => {
+  const { base, fish, plugin } = await makeRoots()
+  try {
+    const batch = [{ msgKey: 'secret-1', senderUid: '222', receiverUid: '111', type: 1, text: '这是隐私正文', timestamp: testClock }]
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() { return [{ talkerId: '222', displayName: '互关朋友', lastMsg: '这是隐私正文', timestamp: testClock, lastFromMe: false }] },
+      async fetchMessages() { return batch },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({ ctx, client, config: makeConfig(fish), log: {}, now })
+    await poller.tick()
+    const raw = await readFile(join(plugin, 'status.json'), 'utf8')
+    assert.ok(!raw.includes('这是隐私正文'))
+    const snapshot = JSON.parse(raw)
+    assert.equal(snapshot.sessions[0].lastReceived.hidden, true)
+    assert.equal(snapshot.sessions[0].lastReceived.text, null)
+    assert.equal(snapshot.sessions[0].lastMsg, null)
+
+    advanceClock(15 * 60_000)
+    const poller2 = createPoller({ ctx, client, config: makeConfig(fish, { showMessagePreviews: true }), log: {}, now })
+    await poller2.tick()
+    assert.ok((await readFile(join(plugin, 'status.json'), 'utf8')).includes('这是隐私正文'))
+    await poller.stop()
+    await poller2.stop()
   } finally {
     await rm(base, { recursive: true, force: true })
   }

@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
         unknownName: '（未知）',
         uid: 'UID ',
         nonText: '（非文字消息）',
+        previewHidden: '（内容已隐藏）',
         lastReceived: '大肥鱼接收的',
         lastReplied: '大肥鱼回复的',
         pollSettings: '轮询设置',
@@ -63,6 +64,7 @@ window.__ModuleLoader__.load({
         unknownName: '(unknown)',
         uid: 'UID ',
         nonText: '(non-text message)',
+        previewHidden: '(content hidden)',
         lastReceived: 'Received by Dafeiyu',
         lastReplied: 'Replied by Dafeiyu',
         pollSettings: 'Polling intervals',
@@ -229,14 +231,14 @@ window.__ModuleLoader__.load({
                 : h('div', { style: sessionList },
                     (s.sessions || []).map((x) => {
                       const rows = []
-                      if (x.lastReceived && x.lastReceived.text) rows.push({ key: 'received', label: t('lastReceived'), text: x.lastReceived.text, color: 'var(--dsw-alias-label-secondary)' })
-                      if (x.lastReplied && x.lastReplied.text) rows.push({ key: 'replied', label: t('lastReplied'), text: x.lastReplied.text, color: 'var(--dsw-alias-brand-primary)' })
+                      if (x.lastReceived && (x.lastReceived.text || x.lastReceived.hidden)) rows.push({ key: 'received', label: t('lastReceived'), text: x.lastReceived.text, hidden: x.lastReceived.hidden === true, color: 'var(--dsw-alias-label-secondary)' })
+                      if (x.lastReplied && (x.lastReplied.text || x.lastReplied.hidden)) rows.push({ key: 'replied', label: t('lastReplied'), text: x.lastReplied.text, hidden: x.lastReplied.hidden === true, color: 'var(--dsw-alias-brand-primary)' })
                       if (rows.length === 0 && x.lastMsg) rows.push({ key: 'fallback', label: x.lastFromMe === true ? t('lastReplied') : t('lastReceived'), text: x.lastMsg, color: x.lastFromMe === true ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)' })
                       return h('div', { key: x.talkerId, style: sessionCard },
                         h('div', { style: { minWidth: 0, fontWeight: 600 } }, x.name || t('unknownName'), ' ', h('span', { style: dim }, t('uid') + x.talkerId)),
                         rows.map((row) => h('div', { key: row.key, style: { display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 13.5, lineHeight: '22px' } },
                           h('span', { style: { flex: 'none', fontSize: 11.5, lineHeight: '18px', color: row.color } }, row.label),
-                          h('span', { style: { minWidth: 0 } }, row.text || t('nonText')),
+                          h('span', { style: { minWidth: 0 } }, row.hidden ? t('previewHidden') : (row.text || t('nonText'))),
                         )),
                       )
                     }),

@@ -482,6 +482,70 @@ test('状态快照默认隐藏正文预览，显式开启才包含', async () =>
   }
 })
 
+test('开启预览后会补拉被旧快照隐藏的接收方向正文', async () => {
+  const { base, fish, plugin } = await makeRoots()
+  try {
+    const baseTime = testClock
+    let fetchCalls = 0
+    const batch = [
+      { msgKey: 'received-1', senderUid: '222', receiverUid: '111', type: 1, text: '之前收到的正文', timestamp: baseTime },
+      { msgKey: 'replied-1', senderUid: '111', receiverUid: '222', type: 1, text: '后来回复的正文', timestamp: baseTime },
+    ]
+    const client = {
+      uid: '111',
+      async nav() { return { mid: '111' } },
+      async relation() { return { attribute: 6 } },
+      async getSessions() {
+        return [{
+          talkerId: '222',
+          displayName: '互关朋友',
+          lastMsg: '后来回复的正文',
+          timestamp: baseTime,
+          unread: 0,
+          lastFromMe: true,
+        }]
+      },
+      async fetchMessages() {
+        fetchCalls += 1
+        return batch
+      },
+    }
+    const ctx = makeCtx()
+    const poller = createPoller({
+      ctx,
+      client,
+      config: makeConfig(fish, { othersPollIntervalMin: 1 }),
+      log: {},
+      now,
+    })
+    await poller.tick()
+    advanceClock(2 * 60_000)
+    await poller.tick()
+    assert.equal(fetchCalls, 2)
+
+    advanceClock(2 * 60_000)
+    const poller2 = createPoller({
+      ctx,
+      client,
+      config: makeConfig(fish, { othersPollIntervalMin: 1, showMessagePreviews: true }),
+      log: {},
+      now,
+    })
+    await poller2.tick()
+
+    assert.equal(fetchCalls, 3)
+    const snapshot = JSON.parse(await readFile(join(plugin, 'status.json'), 'utf8'))
+    assert.equal(snapshot.sessions[0].lastReceived.text, '之前收到的正文')
+    assert.equal(snapshot.sessions[0].lastReceived.hidden, undefined)
+    assert.equal(snapshot.sessions[0].lastReplied.text, '后来回复的正文')
+    assert.equal(snapshot.sessions[0].lastReplied.hidden, undefined)
+    await poller.stop()
+    await poller2.stop()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
 test('关系查询失败时不投（fail-closed）', async () => {
   const { base, fish } = await makeRoots()
   try {

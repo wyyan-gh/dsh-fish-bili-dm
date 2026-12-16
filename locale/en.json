@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Bilibili direct messages",
-    "description": "Bilibili direct-message bridge for dsh-fish: polls every 120 seconds, delivers only new messages from the owner and mutual-follow senders into Dafeiyu's session, and provides the bili_dm_send, bili_dm_list, and bili_dm_read tools. Open Settings > Bilibili DM bridge for read-only status. Reads the login in ~/.dsh-fish/owner.json to call Bilibili's DM API (does not copy or log cookies); turning the plugin off stops polling and sending without changing dsh-fish's persona or memory."
+    "description": "Bilibili direct-message bridge for dsh-fish: polls on schedule, delivers new messages from the owner and mutual-follow senders into Dafeiyu's session, and provides the bili_dm_send, bili_dm_list, and bili_dm_read tools. Open Settings > Bilibili DM bridge to inspect status, control receiving and sending separately, check immediately, and opt in to saved message previews (hidden by default). Reads the login in ~/.dsh-fish/owner.json to call Bilibili's DM API (does not copy or log cookies); turning the plugin off stops polling and sending without changing dsh-fish's persona or memory."
   }
 }

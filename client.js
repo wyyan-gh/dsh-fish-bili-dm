@@ -15,11 +15,15 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         title: 'B 站私信桥',
-        intro: '大肥鱼的 B 站私信收发状态。只读；人格、记忆和说话风格仍在「大肥鱼」那一节。',
+        intro: '查看大肥鱼的 B 站私信状态与收发设置；人格、记忆和说话风格仍在「大肥鱼」那一节。',
         status: '状态：',
         statusRunning: '运行中',
         statusWithError: '已连接（最近一次轮询有错误）',
         statusNotOk: '未连接 / 最近出错',
+        statusDisabled: '总开关已关闭',
+        statusAllOff: '接收已关闭 · 发送已暂停',
+        statusReceiveOff: '自动接收已关闭（仍可发送）',
+        statusSendPaused: '正在接收（发送已暂停）',
         loading: '读取中…',
         loadFailed: '读取失败',
         lastError: '最近错误：',
@@ -42,16 +46,37 @@ window.__ModuleLoader__.load({
         save: '保存',
         saving: '保存中…',
         saved: '已保存，正在重新加载插件',
+        savedPreview: '已保存，正在重新加载；完成后点击“立即检查”即可更新预览',
         saveFailed: '保存失败：',
         invalidInterval: '轮询间隔必须是 1–1440 的整数分钟',
+        checkNow: '立即检查',
+        checking: '检查中…',
+        checkHint: '只读取并整理新私信，不会发送私信。',
+        checkDone: '检查完成，没有发现需要投递的新私信',
+        checkDelivered: '检查完成，投递了 {count} 条新私信',
+        checkBaseline: '检查完成，已记录现有会话作为基线',
+        checkFailed: '检查失败：',
+        configLoadFailed: '读取设置失败：',
+        controlSettings: '收发与隐私',
+        controlDesc: '保存后插件会重新加载。总开关仍由配置文件控制。',
+        receiveLabel: '自动接收新私信',
+        receiveDesc: '关闭后停止轮询 B 站，不再自动投递新消息；手动读取会话仍可用。',
+        sendLabel: '允许发送私信',
+        sendDesc: '关闭即暂停 bili_dm_send，不影响接收私信。',
+        previewLabel: '显示并保存消息正文预览',
+        previewDesc: '开启后，正文会显示在下方并写入本地状态文件；默认关闭。',
       },
       en: {
         title: 'Bilibili DM bridge',
-        intro: 'Bilibili direct-message status for Dafeiyu. Read-only; persona, memory, and speaking style remain in the Dafeiyu section.',
+        intro: 'View Dafeiyu’s Bilibili DM status and delivery controls; persona, memory, and speaking style remain in the Dafeiyu section.',
         status: 'Status: ',
         statusRunning: 'Running',
         statusWithError: 'Connected (last poll had an error)',
         statusNotOk: 'Not connected / last poll failed',
+        statusDisabled: 'Master switch is off',
+        statusAllOff: 'Receiving off · Sending paused',
+        statusReceiveOff: 'Auto-receiving off (sending allowed)',
+        statusSendPaused: 'Receiving (sending paused)',
         loading: 'Loading…',
         loadFailed: 'Load failed',
         lastError: 'Last error: ',
@@ -74,8 +99,25 @@ window.__ModuleLoader__.load({
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved, reloading plugin',
+        savedPreview: 'Saved and reloading; use “Check now” after it finishes to refresh previews',
         saveFailed: 'Save failed: ',
         invalidInterval: 'Polling interval must be an integer from 1 to 1440 minutes',
+        checkNow: 'Check now',
+        checking: 'Checking…',
+        checkHint: 'Reads and queues new messages only; it never sends a direct message.',
+        checkDone: 'Check complete; no new messages to deliver',
+        checkDelivered: 'Check complete; delivered {count} new messages',
+        checkBaseline: 'Check complete; current conversations were recorded as the baseline',
+        checkFailed: 'Check failed: ',
+        configLoadFailed: 'Failed to load settings: ',
+        controlSettings: 'Receiving, sending, and privacy',
+        controlDesc: 'Saving reloads the plugin. The master switch is still controlled by the config file.',
+        receiveLabel: 'Automatically receive new messages',
+        receiveDesc: 'When off, polling stops and no new messages are delivered automatically; manual reads remain available.',
+        sendLabel: 'Allow sending messages',
+        sendDesc: 'When off, bili_dm_send is paused without affecting incoming messages.',
+        previewLabel: 'Show and save message previews',
+        previewDesc: 'When on, message text appears below and is written to the local status file. Off by default.',
       },
     }
 
@@ -92,6 +134,21 @@ window.__ModuleLoader__.load({
       const r = await fetch(url, { cache: 'no-store' })
       if (!r.ok) throw new Error('HTTP ' + r.status)
       return r.json()
+    }
+
+    function hideClientPreviews(status) {
+      if (!status || !Array.isArray(status.sessions)) return status
+      const hidden = (item) => (item ? { ...item, text: null, hidden: true } : null)
+      return {
+        ...status,
+        previewsVisible: false,
+        sessions: status.sessions.map((session) => ({
+          ...session,
+          lastMsg: null,
+          lastReceived: hidden(session.lastReceived),
+          lastReplied: hidden(session.lastReplied),
+        })),
+      }
     }
 
     /** 设置导航的专属图标：沿用 icon.svg 的信封+圆点轮廓，用 currentColor 融入设置导航的单色线条图标。 */
@@ -114,6 +171,9 @@ window.__ModuleLoader__.load({
         const [cfgErr, setCfgErr] = React.useState('')
         const [cfgNote, setCfgNote] = React.useState('')
         const [saving, setSaving] = React.useState(false)
+        const [checking, setChecking] = React.useState(false)
+        const [checkNote, setCheckNote] = React.useState('')
+        const [checkErr, setCheckErr] = React.useState('')
 
         React.useEffect(() => ctx.locale.subscribe(() => setLocaleRevision((n) => n + 1)), [])
 
@@ -125,8 +185,18 @@ window.__ModuleLoader__.load({
 
         const loadCfg = React.useCallback(() => {
           getJson('/dsh-fish-bili-dm/config')
-            .then((v) => { if (v?.ok) setCfg(v) })
-            .catch((e) => setCfgErr(t('saveFailed') + String(e?.message ?? e)))
+            .then((v) => {
+              if (!v?.ok) return
+              setCfg({
+                ...v,
+                enabled: v.enabled !== false,
+                receiveEnabled: v.receiveEnabled !== false,
+                sendEnabled: v.sendEnabled !== false,
+                showMessagePreviews: v.showMessagePreviews === true,
+              })
+              setCfgErr('')
+            })
+            .catch((e) => setCfgErr(t('configLoadFailed') + String(e?.message ?? e)))
         }, [])
 
         React.useEffect(() => {
@@ -138,6 +208,7 @@ window.__ModuleLoader__.load({
 
         const saveCfg = async () => {
           if (!cfg || saving) return
+          const previewWasOff = cfg.showMessagePreviews !== true
           const ownerPollIntervalMin = Number(cfg.ownerPollIntervalMin)
           const othersPollIntervalMin = Number(cfg.othersPollIntervalMin)
           const valid = (n) => Number.isInteger(n) && n >= 1 && n <= 1440
@@ -152,16 +223,68 @@ window.__ModuleLoader__.load({
             const r = await fetch('/dsh-fish-bili-dm/config', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ ownerPollIntervalMin, othersPollIntervalMin }),
+              body: JSON.stringify({
+                ownerPollIntervalMin,
+                othersPollIntervalMin,
+                receiveEnabled: cfg.receiveEnabled !== false,
+                sendEnabled: cfg.sendEnabled !== false,
+                showMessagePreviews: cfg.showMessagePreviews === true,
+              }),
             })
             const v = await r.json()
-            if (!v?.ok) throw new Error(v?.error ?? ('HTTP ' + r.status))
-            setCfg(v)
-            setCfgNote(t('saved'))
+            if (!r.ok || !v?.ok) throw new Error(v?.error ?? ('HTTP ' + r.status))
+            const next = {
+              ...v,
+              enabled: v.enabled !== false,
+              receiveEnabled: v.receiveEnabled !== false,
+              sendEnabled: v.sendEnabled !== false,
+              showMessagePreviews: v.showMessagePreviews === true,
+            }
+            setCfg(next)
+            setS((prev) => {
+              if (!prev) return prev
+              const updated = {
+                ...prev,
+                controls: {
+                  enabled: next.enabled,
+                  receiveEnabled: next.receiveEnabled,
+                  sendEnabled: next.sendEnabled,
+                },
+                previewsVisible: next.showMessagePreviews,
+              }
+              return next.showMessagePreviews ? updated : hideClientPreviews(updated)
+            })
+            setCfgNote(t(previewWasOff && next.showMessagePreviews ? 'savedPreview' : 'saved'))
           } catch (e) {
             setCfgErr(t('saveFailed') + String(e?.message ?? e))
           } finally {
             setSaving(false)
+          }
+        }
+
+        const checkNow = async () => {
+          if (checking || saving) return
+          setChecking(true)
+          setCheckNote('')
+          setCheckErr('')
+          try {
+            const r = await fetch('/dsh-fish-bili-dm/check', { method: 'POST' })
+            let v = null
+            try {
+              v = await r.json()
+            } catch {}
+            if (!r.ok || !v?.ok) throw new Error(v?.error ?? ('HTTP ' + r.status))
+            const note = v.baseline
+              ? t('checkBaseline')
+              : Number(v.delivered) > 0
+                ? t('checkDelivered').replace('{count}', String(v.delivered))
+                : t('checkDone')
+            setCheckNote(note)
+            load()
+          } catch (e) {
+            setCheckErr(t('checkFailed') + String(e?.message ?? e))
+          } finally {
+            setChecking(false)
           }
         }
 
@@ -179,16 +302,41 @@ window.__ModuleLoader__.load({
         const sessionList = { display: 'flex', flexDirection: 'column', gap: 10 }
         const sessionCard = { ...card, gap: 4 }
         const fieldRow = { display: 'flex', alignItems: 'center', gap: 10, fontSize: 13.5, lineHeight: '22px' }
+        const toggleRow = { display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13.5, lineHeight: '22px', cursor: 'pointer' }
+        const toggleText = { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }
         const inputStyle = { width: 84, padding: '4px 8px', border: '0.5px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', fontSize: 13.5, lineHeight: '22px' }
         const buttonStyle = { padding: '4px 14px', border: '0.5px solid var(--dsw-alias-border-l2)', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer' }
 
-        const status = s
-          ? s.ok ? (s.lastError ? t('statusWithError') : t('statusRunning')) : t('statusNotOk')
-          : err ? t('loadFailed') : t('loading')
+        const controls = s?.controls || (cfg ? {
+          enabled: cfg.enabled !== false,
+          receiveEnabled: cfg.receiveEnabled !== false,
+          sendEnabled: cfg.sendEnabled !== false,
+        } : null)
+        const masterEnabled = !controls || controls.enabled !== false
+        const receiveEnabled = !controls || controls.receiveEnabled !== false
+        const sendEnabled = !controls || controls.sendEnabled !== false
+        const checkingNow = checking || s?.checking === true
+        const status = controls && !masterEnabled
+          ? t('statusDisabled')
+          : controls && !receiveEnabled && !sendEnabled
+            ? t('statusAllOff')
+            : controls && !receiveEnabled
+              ? t('statusReceiveOff')
+              : controls && !sendEnabled
+                ? t('statusSendPaused')
+                : s
+                  ? s.ok ? (s.lastError ? t('statusWithError') : t('statusRunning')) : t('statusNotOk')
+                  : err ? t('loadFailed') : t('loading')
+        const canCheck = masterEnabled && receiveEnabled && !checkingNow && !saving
 
         const pollFields = [
           ['ownerPollLabel', 'ownerPollIntervalMin'],
           ['othersPollLabel', 'othersPollIntervalMin'],
+        ]
+        const toggleFields = [
+          ['receiveEnabled', 'receiveLabel', 'receiveDesc'],
+          ['sendEnabled', 'sendLabel', 'sendDesc'],
+          ['showMessagePreviews', 'previewLabel', 'previewDesc'],
         ]
 
         return h('div', { style: page },
@@ -197,15 +345,47 @@ window.__ModuleLoader__.load({
             h('p', { style: intro }, t('intro')),
           ),
           h('div', { style: card },
-            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 15, lineHeight: '24px' } },
-              h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('status')),
-              h('strong', { style: { fontWeight: 600 } }, status),
+            h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+              h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 15, lineHeight: '24px' } },
+                h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('status')),
+                h('strong', { style: { fontWeight: 600 } }, status),
+              ),
+              h('button', {
+                onClick: checkNow,
+                disabled: !canCheck,
+                style: { ...buttonStyle, opacity: canCheck ? 1 : 0.55, cursor: canCheck ? 'pointer' : 'default' },
+              }, checkingNow ? t('checking') : t('checkNow')),
             ),
+            h('div', { style: { ...dim, lineHeight: '22px' } }, t('checkHint')),
+            checkErr ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, checkErr) : null,
+            checkNote ? h('div', { style: { ...dim, color: 'var(--dsw-alias-state-success-primary)' } }, checkNote) : null,
             s && s.lastError ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('lastError') + s.lastError) : null,
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
               h('div', { style: statRow }, h('span', { style: statLabel }, t('lastPoll')), h('span', null, fmtTime(s && s.lastPollAt))),
               h('div', { style: statRow }, h('span', { style: statLabel }, t('deliveredToday')), h('span', null, s ? s.deliveredToday : '—', ' / ', t('sentToday'), s ? s.sentToday : '—')),
               h('div', { style: statRow }, h('span', { style: statLabel }, t('seenCount')), h('span', null, s ? s.seenCount : '—')),
+            ),
+          ),
+          h('section', { style: group },
+            h('h3', { style: groupTitle }, t('controlSettings')),
+            h('div', { style: card },
+              h('div', { style: { ...dim, lineHeight: '22px' } }, t('controlDesc')),
+              cfg
+                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+                    toggleFields.map(([key, label, desc]) => h('label', { key, style: toggleRow },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: cfg[key] === true,
+                        disabled: saving,
+                        onChange: (e) => setCfg({ ...cfg, [key]: e.target.checked }),
+                      }),
+                      h('span', { style: toggleText },
+                        h('span', { style: { fontWeight: 500 } }, t(label)),
+                        h('span', { style: dim }, t(desc)),
+                      ),
+                    )),
+                  )
+                : h('div', { style: dim }, t('loading')),
             ),
           ),
           h('section', { style: group },
@@ -221,6 +401,11 @@ window.__ModuleLoader__.load({
                   )
                 : h('div', { style: dim }, t('loading')),
             ),
+          ),
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' } },
+            cfgErr ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, cfgErr) : null,
+            cfgNote ? h('span', { style: { ...dim, color: 'var(--dsw-alias-state-success-primary)' } }, cfgNote) : null,
+            h('button', { onClick: saveCfg, disabled: saving || !cfg, style: buttonStyle }, saving ? t('saving') : t('save')),
           ),
           h('section', { style: group },
             h('h3', { style: groupTitle }, t('recentTitle')),
@@ -243,11 +428,6 @@ window.__ModuleLoader__.load({
                       )
                     }),
                   ),
-          ),
-          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' } },
-            cfgErr ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, cfgErr) : null,
-            cfgNote ? h('span', { style: { ...dim, color: 'var(--dsw-alias-state-success-primary)' } }, cfgNote) : null,
-            h('button', { onClick: saveCfg, disabled: saving || !cfg, style: buttonStyle }, saving ? t('saving') : t('save')),
           ),
         )
       }

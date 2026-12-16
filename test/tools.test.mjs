@@ -194,3 +194,20 @@ test('enabled=false 时三个工具都不访问接口并给出中文提示', asy
   }
   assert.equal(calls, 0)
 })
+
+test('sendEnabled=false 只暂停发送，不访问发送接口', async () => {
+  const ctx = makeCtx()
+  let calls = 0
+  const client = new Proxy({}, { get: () => async () => { calls += 1; throw new Error('should not access') } })
+  registerDmTools(ctx, {
+    getClient: () => client,
+    config: makeConfig({ sendEnabled: false }),
+    getState: async () => ({}),
+    saveState: async () => {},
+    log: {},
+  })
+  const out = await ctx.defs.get('bili_dm_send').execute({ talkerId: '222', text: '你好' })
+  assert.equal(out.ok, false)
+  assert.match(out.note, /发送已暂停/)
+  assert.equal(calls, 0)
+})

@@ -3,6 +3,8 @@
       name: dsh-fish-bili-dm
       config:
         enabled: true
+        receiveEnabled: true
+        sendEnabled: true
         showMessagePreviews: false
         ownerPollIntervalMin: 2
         othersPollIntervalMin: 15

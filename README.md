@@ -12,6 +12,7 @@
 ## 功能
 
 - **接收**：按「主人 / 其他互关」各自的间隔轮询 B 站私信（默认 2 分钟 / 15 分钟），把新消息投进 dsh-fish 会话。陌生人（非互关）的私信不会投递。
+- **收发控制**：可在设置页独立关闭自动接收或暂停发送，也可在登录保护下立即检查一次；手动检查只读取和投递，不会发送私信。
 - **发送**：注册 `bili_dm_send`、`bili_dm_list`、`bili_dm_read` 三个工具；其中 `bili_dm_send` 只允许回复已有私信往来且互关或属于主人的人。
 - **桥接**：使用 dsh-fish 桥接契约的进程内路径（`dsh-fish/source` + `sessionController.prompt`），外客消息不算主人来过、不增加轮数、不触发换房。
 - **防护**：查询不到关系时默认不投递（fail-closed）；限制每日投递量、单人频率与发送冷却；发送前抹掉本机路径和凭据样式文本。
@@ -44,6 +45,8 @@ git clone https://github.com/wyyan-gh/dsh-fish-bili-dm.git
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | true | 总开关 |
+| `receiveEnabled` | true | 自动接收开关；关闭后停止轮询，不再自动投递新私信 |
+| `sendEnabled` | true | 发送开关；关闭后暂停 `bili_dm_send`，不影响接收 |
 | `showMessagePreviews` | false | 在状态快照和设置页显示私信正文预览（默认关闭） |
 | `fishRoot` | `~/.dsh-fish` | dsh-fish 数据目录 |
 | `ownerUid` | 空 | 主人 UID；留空时从 `owner.json` 读取 |
@@ -57,13 +60,15 @@ git clone https://github.com/wyyan-gh/dsh-fish-bili-dm.git
 | `timeout` | 30000 | B 站接口请求超时（毫秒） |
 
 配置由 `index.js` 导出的 `Config`（Schemastery schema）校验：类型不对或超出范围会在插件加载时报错。
-也可以在设置页「B 站私信桥」的「轮询设置」里直接修改 `ownerPollIntervalMin` / `othersPollIntervalMin` 并保存。
+也可以在设置页「B 站私信桥」里修改自动接收、发送与消息预览开关，以及 `ownerPollIntervalMin` / `othersPollIntervalMin`。保存后插件会自动重新加载；总开关 `enabled` 仍由配置文件控制。
+
+关闭 `receiveEnabled` 只停止自动轮询和投递，手动调用 `bili_dm_list` / `bili_dm_read` 仍可读取会话；`sendEnabled=false` 只暂停发送。`enabled=false` 会覆盖以上开关，停止全部私信功能。
 
 ## 安全边界
 
 - 只读 `~/.dsh-fish/owner.json` 里的 cookie；不复制、不写日志。
 - 插件运行状态保存在 `~/.dsh-fish-bili-dm/`，与 dsh-fish 的数据目录分离。
-- 状态快照默认不保存私信正文预览（`showMessagePreviews` 默认 false）；缺少消息键时只用哈希去重。
+- 状态快照默认不保存私信正文预览（`showMessagePreviews` 默认 false）；只有明确开启后，最近会话正文才会显示并写入本地 `status.json`。缺少消息键时只用哈希去重。
 - 只投递主人 + 互关；查不到关系时默认不投（fail-closed）。
 - 出站脱敏：本机路径、`SESSDATA`/`bili_jct` 等凭据样式会被抹掉。
 - 只回已有会话，不冷发；每日与频率限额。

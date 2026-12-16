@@ -1,0 +1,60 @@
+{
+  "name": "dsh-fish-bili-dm",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Bilibili direct-message bridge for dsh-fish: polls the owner and mutual-follow senders, with three private-message tools.",
+  "license": "MIT",
+  "homepage": "https://github.com/wyyan-gh/dsh-fish-bili-dm#readme",
+  "bugs": {
+    "url": "https://github.com/wyyan-gh/dsh-fish-bili-dm/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wyyan-gh/dsh-fish-bili-dm.git"
+  },
+  "keywords": [
+    "bilibili",
+    "direct-message",
+    "dsh-fish",
+    "plugin"
+  ],
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "test": "node --test"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "LICENSE",
+    "README.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "~3.20.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "~3.20.0"
+  }
+}

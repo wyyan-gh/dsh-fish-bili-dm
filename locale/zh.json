@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "B 站私信桥",
+    "description": "让大肥鱼收、回 B 站私信：每 120 秒轮询，只把主人和互关的人的新消息投进她的会话，并提供 bili_dm_send、bili_dm_list、bili_dm_read 三个工具。在「设置」的「B 站私信桥」一节查看只读状态。会读取 ~/.dsh-fish/owner.json 的登录态访问 B 站私信接口（不复制、不记录 cookie）；关闭插件后停止轮询和发送，不影响 dsh-fish 的人格与记忆。"
+  }
+}

@@ -1,0 +1,30 @@
+name: 功能建议
+description: 提议新的能力或使用体验改进
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景
+      description: 当前遇到了什么限制或不便？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 你希望项目如何解决这个问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: 兼容性与安全影响
+      description: 是否涉及配置变化、权限、消息投递范围或发送限制？

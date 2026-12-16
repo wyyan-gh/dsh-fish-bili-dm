@@ -1,0 +1,12 @@
+- insert:
+    - id: bili-dm
+      name: dsh-fish-bili-dm
+      config:
+        enabled: true
+        ownerPollIntervalMin: 2
+        othersPollIntervalMin: 15
+        pollOnStartSec: 20
+        maxDeliverPerDay: 50
+        maxPerSenderPerHour: 2
+        maxSendPerDay: 10
+        minSendIntervalSec: 10

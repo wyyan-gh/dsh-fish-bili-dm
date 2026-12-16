@@ -1,6 +1,9 @@
 # dsh-fish-bili-dm
 
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/wyyan-gh/dsh-fish-bili-dm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wyyan-gh/dsh-fish-bili-dm/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Host](https://img.shields.io/badge/Host-DSH-orange)
+![Node.js](https://img.shields.io/badge/Node.js-22%20%7C%2024-5FA04E)
 
 一个面向 [dsh-fish](https://github.com/mochi-fish/dsh-fish) 的开源 B 站私信桥插件。只做消息通道，不生成回复，不修改角色的人格、记忆和说话风格。
 
